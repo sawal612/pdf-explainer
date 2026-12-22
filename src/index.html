@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; worker-src 'self'; img-src 'self' data: blob:;"
+  />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Study Assistant</title>
+  <link rel="stylesheet" href="../node_modules/pdfjs-dist/web/pdf_viewer.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="toolbar-group">
+      <button id="open-pdf-btn" type="button" class="btn btn-primary">Open PDF</button>
+      <span id="file-name" class="file-name" title="No file loaded">No file loaded</span>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="prev-page-btn" type="button" class="btn" disabled>Prev</button>
+      <span id="page-info" class="status-pill">- / -</span>
+      <button id="next-page-btn" type="button" class="btn" disabled>Next</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="zoom-out-btn" type="button" class="btn" disabled title="Zoom out">-</button>
+      <span id="zoom-level" class="status-pill">125%</span>
+      <button id="zoom-in-btn" type="button" class="btn" disabled title="Zoom in">+</button>
+      <button id="zoom-reset-btn" type="button" class="btn" disabled title="Reset zoom to 100%">100%</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button
+        id="highlight-btn"
+        type="button"
+        class="btn btn-accent"
+        disabled
+        title="Ask Gemini to highlight key points on the current page"
+      >
+        Highlight key points
+      </button>
+    </div>
+
+    <div class="toolbar-group">
+      <button
+        id="always-on-top-btn"
+        type="button"
+        class="btn btn-toggle"
+        aria-pressed="false"
+        title="Keep window above other apps"
+      >
+        Pin on Top: Off
+      </button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <main id="viewer-container" class="viewer-container">
+      <div id="empty-state" class="empty-state">
+        <p class="empty-title">No PDF open</p>
+        <p class="empty-subtitle">Click <strong>Open PDF</strong> to load a local document.</p>
+      </div>
+
+      <div id="page-wrapper" class="page-wrapper hidden">
+        <canvas id="pdf-canvas"></canvas>
+        <div id="highlight-layer" class="highlight-layer" aria-hidden="true"></div>
+        <div id="text-layer" class="textLayer"></div>
+      </div>
+    </main>
+
+    <aside id="chat-panel" class="chat-panel" aria-label="Ask about current page">
+      <div class="chat-header">
+        <h2 class="chat-title">Ask Current Page</h2>
+        <span id="model-badge" class="model-badge" title="Configured Gemini model"></span>
+      </div>
+
+      <div id="api-key-warning" class="api-key-warning hidden" role="alert">
+        <strong>Missing API key:</strong> Add <code>GEMINI_API_KEY=...</code> to a local
+        <code>.env</code> file in the project root and restart the app.
+      </div>
+
+      <section id="highlights-section" class="highlights-section hidden" aria-label="Page highlights">
+        <div class="highlights-header">
+          <span id="highlights-count" class="highlights-count">Highlights (0)</span>
+          <button id="clear-highlights-btn" type="button" class="btn btn-small" disabled>Clear</button>
+        </div>
+        <ul id="highlights-list" class="highlights-list"></ul>
+      </section>
+
+      <div id="chat-messages" class="chat-messages">
+        <div class="chat-empty">Open a PDF and ask a question about the page on screen.</div>
+      </div>
+
+      <form id="chat-form" class="chat-form">
+        <textarea
+          id="question-input"
+          class="question-input"
+          rows="2"
+          placeholder="Open a PDF to ask about the current page..."
+          disabled
+        ></textarea>
+        <button id="ask-btn" type="submit" class="btn btn-primary" disabled>Ask</button>
+      </form>
+    </aside>
+  </div>
+
+  <script type="module" src="./renderer.js"></script>
+</body>
+</html>
+
