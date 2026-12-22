@@ -7,5 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAiStatus: () => ipcRenderer.invoke('ai:get-status'),
   askAboutPage: (payload) => ipcRenderer.invoke('ai:ask-page', payload),
   highlightKeyPoints: (payload) => ipcRenderer.invoke('ai:highlight-key-points', payload),
+  generateDiagram: (payload) => ipcRenderer.invoke('ai:generate-diagram', payload),
+  insertDiagramPage: (payload) => ipcRenderer.invoke('pdf:insert-diagram-page', payload),
 });
 

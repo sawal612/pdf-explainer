@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self'; worker-src 'self'; img-src 'self' data: blob:;"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self'; img-src 'self' data: blob:;"
   />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PDF Study Assistant</title>
@@ -101,7 +101,18 @@
           placeholder="Open a PDF to ask about the current page..."
           disabled
         ></textarea>
-        <button id="ask-btn" type="submit" class="btn btn-primary" disabled>Ask</button>
+        <div class="chat-form-actions">
+          <button id="ask-btn" type="submit" class="btn btn-primary" disabled>Ask</button>
+          <button
+            id="diagram-btn"
+            type="button"
+            class="btn"
+            disabled
+            title="Generate a Mermaid diagram from the current page"
+          >
+            Diagram
+          </button>
+        </div>
       </form>
     </aside>
   </div>

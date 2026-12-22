@@ -157,9 +157,120 @@ async function extractKeyPoints({
   };
 }
 
+function stripMermaidFences(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^```(?:mermaid)?\s*\r?\n?/i, '')
+    .replace(/\r?\n?```\s*$/i, '')
+    .trim();
+}
+
+/**
+ * Ask Gemini for Mermaid diagram code describing content on the current page,
+ * or ask it to fix previously generated Mermaid code given a parse/render error.
+ */
+async function generateMermaidDiagram({
+  question,
+  pageNumber,
+  pageText,
+  pageImageBase64,
+  pageImageMimeType = 'image/png',
+  previousCode = '',
+  parseError = '',
+}) {
+  const config = getConfig();
+  const apiKey = config.getGeminiApiKey();
+
+  if (!apiKey) {
+    throw new MissingApiKeyError();
+  }
+
+  const trimmedQuestion = (question || '').trim() || 'Create a clear diagram of the main process or concepts on this page.';
+  const normalizedText = (pageText || '').trim();
+  const isRetry = Boolean(previousCode && parseError);
+
+  const ai = new GoogleGenAI({ apiKey });
+
+  const promptLines = [
+    `You are a PDF study assistant creating a Mermaid diagram for page ${pageNumber || '?'}.`,
+    'Return ONLY a JSON object with a "mermaidCode" string containing valid Mermaid syntax.',
+    'Rules:',
+    '- Do NOT wrap the Mermaid code in markdown fences (no ```mermaid).',
+    '- Use standard Mermaid diagram types (flowchart TD, flowchart LR, sequenceDiagram, stateDiagram-v2, classDiagram).',
+    '- Quote node labels that contain parentheses, brackets, colons, or special characters, e.g. A["Step (1)"].',
+    '- Base the diagram strictly on the attached page image and extracted text.',
+    '',
+    'Extracted page text:',
+    normalizedText || '(No selectable text was extracted from this page; rely on the page image.)',
+    '',
+    `User request: ${trimmedQuestion}`,
+  ];
+
+  if (isRetry) {
+    promptLines.push(
+      '',
+      'The previous Mermaid code failed to parse/render with this error:',
+      parseError,
+      '',
+      'Invalid Mermaid code:',
+      previousCode,
+      '',
+      'Fix the syntax error and return valid Mermaid code in "mermaidCode".'
+    );
+  }
+
+  const contents = [{ text: promptLines.join('\n') }];
+  if (pageImageBase64) {
+    contents.push({
+      inlineData: {
+        mimeType: pageImageMimeType,
+        data: pageImageBase64,
+      },
+    });
+  }
+
+  const response = await ai.models.generateContent({
+    model: config.geminiModel,
+    contents,
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          mermaidCode: { type: Type.STRING },
+        },
+        required: ['mermaidCode'],
+      },
+    },
+  });
+
+  const rawText = (response.text || '').trim();
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response.');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Gemini returned invalid JSON for the Mermaid diagram.');
+  }
+
+  const mermaidCode = stripMermaidFences(parsed?.mermaidCode);
+  if (!mermaidCode) {
+    throw new Error('Gemini returned empty Mermaid code.');
+  }
+
+  return {
+    mermaidCode,
+    model: config.geminiModel,
+  };
+}
+
 module.exports = {
   MissingApiKeyError,
   askAboutPage,
   extractKeyPoints,
+  generateMermaidDiagram,
 };
 

@@ -1,5 +1,14 @@
 import * as pdfjsLib from '../node_modules/pdfjs-dist/build/pdf.mjs';
+import mermaid from '../node_modules/mermaid/dist/mermaid.esm.min.mjs';
 import { matchQuotesToRects } from './highlightMatcher.mjs';
+
+mermaid.initialize({
+  startOnLoad: false,
+  securityLevel: 'strict',
+  theme: 'default',
+  htmlLabels: false,
+  flowchart: { htmlLabels: false },
+});
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '../node_modules/pdfjs-dist/build/pdf.worker.mjs';
 
@@ -33,6 +42,7 @@ const chatMessagesEl = document.getElementById('chat-messages');
 const chatFormEl = document.getElementById('chat-form');
 const questionInputEl = document.getElementById('question-input');
 const askBtn = document.getElementById('ask-btn');
+const diagramBtn = document.getElementById('diagram-btn');
 
 const state = {
   pdfDoc: null,
@@ -47,6 +57,7 @@ const state = {
   isHighlighting: false,
   highlightsByPage: new Map(),
   nextHighlightId: 1,
+  nextDiagramId: 1,
 };
 
 function updateControls() {
@@ -62,6 +73,7 @@ function updateControls() {
 
   questionInputEl.disabled = !hasDoc || state.isAsking;
   askBtn.disabled = !hasDoc || state.isAsking;
+  diagramBtn.disabled = !hasDoc || state.isAsking;
   highlightBtn.disabled = !hasDoc || state.isHighlighting;
   questionInputEl.placeholder = hasDoc
     ? `Ask about page ${state.currentPage}...`
@@ -345,6 +357,241 @@ alwaysOnTopBtn.addEventListener('click', async () => {
   updateAlwaysOnTopUI(next);
 });
 
+function isDiagramRequest(question) {
+  return /\b(diagram|flowchart|mermaid|sequence diagram|state diagram|class diagram|mindmap|visuali[sz]e)\b/i.test(
+    question
+  );
+}
+
+async function tryRenderMermaid(mermaidCode) {
+  const diagramId = `mermaid-diagram-${state.nextDiagramId++}`;
+  await mermaid.parse(mermaidCode);
+  return mermaid.render(diagramId, mermaidCode);
+}
+
+async function svgToHighResPngBase64(svgString) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgString, 'image/svg+xml');
+  const svgEl = doc.documentElement;
+
+  let baseWidth = 0;
+  let baseHeight = 0;
+  const viewBox = svgEl.getAttribute('viewBox');
+  if (viewBox) {
+    const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      baseWidth = parts[2];
+      baseHeight = parts[3];
+    }
+  }
+
+  if (!baseWidth || !baseHeight) {
+    baseWidth = parseFloat(svgEl.getAttribute('width')) || 800;
+    baseHeight = parseFloat(svgEl.getAttribute('height')) || 600;
+  }
+
+  svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  svgEl.setAttribute('width', String(baseWidth));
+  svgEl.setAttribute('height', String(baseHeight));
+
+  const serialized = new XMLSerializer().serializeToString(svgEl);
+  const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Failed to load rendered SVG for PNG conversion.'));
+    image.src = dataUrl;
+  });
+
+  const targetScale = Math.max(2, Math.min(4, Math.ceil(1800 / Math.max(baseWidth, 1))));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(baseWidth * targetScale);
+  canvas.height = Math.round(baseHeight * targetScale);
+
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  const pngDataUrl = canvas.toDataURL('image/png');
+  const commaIdx = pngDataUrl.indexOf(',');
+  return commaIdx >= 0 ? pngDataUrl.slice(commaIdx + 1) : '';
+}
+
+async function reloadPdfAndJumpToPage(data, targetPageNumber, newFileName) {
+  cancelPendingRender();
+  if (state.pdfDoc) {
+    await state.pdfDoc.destroy();
+    state.pdfDoc = null;
+  }
+
+  const shiftedHighlights = new Map();
+  for (const [pageNum, list] of state.highlightsByPage.entries()) {
+    shiftedHighlights.set(pageNum >= targetPageNumber ? pageNum + 1 : pageNum, list);
+  }
+  state.highlightsByPage = shiftedHighlights;
+
+  const loadingTask = pdfjsLib.getDocument({ data });
+  const pdfDoc = await loadingTask.promise;
+
+  state.pdfDoc = pdfDoc;
+  state.totalPages = pdfDoc.numPages;
+  state.currentPage = Math.max(1, Math.min(pdfDoc.numPages, targetPageNumber));
+
+  if (newFileName) {
+    fileNameEl.textContent = newFileName;
+    fileNameEl.title = newFileName;
+  }
+
+  updateControls();
+  await renderPage(state.currentPage);
+}
+
+function appendDiagramCard(svg, sourcePageNumber, insertedPageNumber, fileName, model) {
+  const emptyEl = chatMessagesEl.querySelector('.chat-empty');
+  if (emptyEl) {
+    emptyEl.remove();
+  }
+
+  const cardEl = document.createElement('div');
+  cardEl.className = 'diagram-card';
+
+  const metaEl = document.createElement('span');
+  metaEl.className = 'chat-message-meta';
+  metaEl.textContent = `Source Page ${sourcePageNumber} → Inserted Page ${insertedPageNumber} · ${model}`;
+
+  const svgWrapEl = document.createElement('div');
+  svgWrapEl.className = 'diagram-svg-wrap';
+  svgWrapEl.innerHTML = svg;
+
+  const statusEl = document.createElement('span');
+  statusEl.className = 'chat-message-meta';
+  statusEl.textContent = `Saved in copy: ${fileName}`;
+
+  cardEl.appendChild(metaEl);
+  cardEl.appendChild(svgWrapEl);
+  cardEl.appendChild(statusEl);
+
+  chatMessagesEl.appendChild(cardEl);
+  chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+}
+
+async function runDiagramGeneration(questionText) {
+  if (!state.pdfDoc || state.isAsking) {
+    return;
+  }
+
+  const question =
+    (questionText || '').trim() || 'Create a diagram of the process or concepts on this page.';
+  const pageNumber = state.currentPage;
+
+  appendChatMessage('user', question, `Page ${pageNumber} · Diagram`);
+  questionInputEl.value = '';
+
+  state.isAsking = true;
+  updateControls();
+  const loadingEl = appendChatMessage('loading', `Generating diagram for page ${pageNumber}...`);
+
+  try {
+    let pageText = state.currentPageText;
+    if (!pageText) {
+      const page = await state.pdfDoc.getPage(pageNumber);
+      const textContent = await page.getTextContent();
+      pageText = extractTextFromContent(textContent);
+    }
+
+    const pageImageBase64 = captureCurrentPageImageBase64();
+    const firstResponse = await window.electronAPI.generateDiagram({
+      question,
+      pageNumber,
+      pageText,
+      pageImageBase64,
+      pageImageMimeType: 'image/png',
+    });
+
+    if (!firstResponse?.ok) {
+      loadingEl.remove();
+      if (firstResponse?.code === 'MISSING_API_KEY') {
+        apiKeyWarningEl.classList.remove('hidden');
+      }
+      appendChatMessage('error', firstResponse?.error || 'Failed to generate diagram.');
+      return;
+    }
+
+    let rendered;
+    let usedModel = firstResponse.model;
+
+    try {
+      rendered = await tryRenderMermaid(firstResponse.mermaidCode);
+    } catch (firstErr) {
+      loadingEl.textContent = 'Mermaid syntax error — retrying once with Gemini...';
+
+      const retryResponse = await window.electronAPI.generateDiagram({
+        question,
+        pageNumber,
+        pageText,
+        pageImageBase64,
+        pageImageMimeType: 'image/png',
+        previousCode: firstResponse.mermaidCode,
+        parseError: firstErr?.message || String(firstErr),
+      });
+
+      if (!retryResponse?.ok) {
+        loadingEl.remove();
+        appendChatMessage('error', retryResponse?.error || 'Failed to fix Mermaid diagram.');
+        return;
+      }
+
+      try {
+        rendered = await tryRenderMermaid(retryResponse.mermaidCode);
+        usedModel = retryResponse.model;
+      } catch (retryErr) {
+        loadingEl.remove();
+        appendChatMessage(
+          'error',
+          `Could not render Mermaid diagram after retry: ${retryErr?.message || retryErr}`
+        );
+        return;
+      }
+    }
+
+    loadingEl.textContent = 'Inserting diagram page into PDF copy...';
+    const pngBase64 = await svgToHighResPngBase64(rendered.svg);
+    const insertResult = await window.electronAPI.insertDiagramPage({
+      sourcePageNumber: pageNumber,
+      pngBase64,
+    });
+
+    loadingEl.remove();
+
+    if (!insertResult?.ok) {
+      appendChatMessage('error', insertResult?.error || 'Failed to insert diagram into PDF.');
+      return;
+    }
+
+    await reloadPdfAndJumpToPage(
+      insertResult.data,
+      insertResult.insertedPageNumber,
+      insertResult.fileName
+    );
+    appendDiagramCard(
+      rendered.svg,
+      pageNumber,
+      insertResult.insertedPageNumber,
+      insertResult.fileName,
+      usedModel
+    );
+  } catch (err) {
+    loadingEl.remove();
+    appendChatMessage('error', err?.message || 'Unexpected error while generating diagram.');
+  } finally {
+    state.isAsking = false;
+    updateControls();
+    questionInputEl.focus();
+  }
+}
+
 async function handleAskSubmit(event) {
   event.preventDefault();
   if (!state.pdfDoc || state.isAsking) {
@@ -353,6 +600,11 @@ async function handleAskSubmit(event) {
 
   const question = questionInputEl.value.trim();
   if (!question) {
+    return;
+  }
+
+  if (isDiagramRequest(question)) {
+    await runDiagramGeneration(question);
     return;
   }
 
@@ -504,6 +756,7 @@ highlightBtn.addEventListener('click', handleHighlightKeyPoints);
 clearHighlightsBtn.addEventListener('click', () => clearPageHighlights(state.currentPage));
 
 chatFormEl.addEventListener('submit', handleAskSubmit);
+diagramBtn.addEventListener('click', () => runDiagramGeneration(questionInputEl.value));
 
 questionInputEl.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey) {
